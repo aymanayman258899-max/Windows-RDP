@@ -2,6 +2,12 @@ name: RDP
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 */6 * * *'
+
+concurrency:
+  group: rdp
+  cancel-in-progress: true
 
 jobs:
   secure-rdp:
