@@ -13,8 +13,8 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
-          netsh advfirewall firewall delete rule name="RDP-bore"
-          netsh advfirewall firewall add rule name="RDP-bore" dir=in action=allow protocol=TCP localport=3389
+          netsh advfirewall firewall delete rule name="RDP-tunnel"
+          netsh advfirewall firewall add rule name="RDP-tunnel" dir=in action=allow protocol=TCP localport=3389
           Restart-Service -Name TermService -Force
 
       - name: Create RDP User with Static Password
@@ -34,44 +34,46 @@ jobs:
               exit 1
           }
 
-      - name: Start bore Tunnel and Maintain Connection
+      - name: Start Pinggy Tunnel and Maintain Connection
         run: |
-          $boreUrl = "https://github.com/ekzhang/bore/releases/download/v0.6.0/bore-v0.6.0-x86_64-pc-windows-msvc.zip"
-          $zip = "$env:TEMP\bore.zip"
-          $dir = "$env:TEMP\bore"
-          Invoke-WebRequest -Uri $boreUrl -OutFile $zip
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          $boreExe = (Get-ChildItem $dir -Recurse -Filter bore.exe | Select-Object -First 1).FullName
-
-          $log = "$env:TEMP\bore.log"
-          $err = "$env:TEMP\bore.err"
-          $proc = Start-Process -FilePath $boreExe -ArgumentList "local 3389 --to bore.pub" -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru
-
-          $addr = $null
-          for ($i = 0; $i -lt 20 -and -not $addr; $i++) {
-              Start-Sleep -Seconds 3
-              $out = (Get-Content $log -ErrorAction SilentlyContinue) -join "`n"
-              if ($out -match "listening at (\S+)") { $addr = $Matches[1] }
-          }
-
-          if (-not $addr) {
-              Write-Host "--- bore output ---"
-              Get-Content $log, $err -ErrorAction SilentlyContinue
-              Write-Error "bore did not return an address. Re-run the workflow."
-              exit 1
-          }
-
-          Write-Host "`n=== RDP ACCESS ==="
-          Write-Host "Address: $addr"
-          Write-Host "Username: TOOLBOXLAP"
-          Write-Host "Password: admin@123"
-          Write-Host "==================`n"
+          $ssh = "$env:SystemRoot\System32\OpenSSH\ssh.exe"
+          if (-not (Test-Path $ssh)) { $ssh = "ssh" }
+          $log = "$env:TEMP\pinggy.out"
+          $err = "$env:TEMP\pinggy.err"
 
           while ($true) {
-              if ($proc.HasExited) {
-                  Write-Error "bore stopped unexpectedly. Re-run the workflow."
-                  exit 1
+              Remove-Item $log, $err -ErrorAction SilentlyContinue
+              $sshArgs = @(
+                  '-p', '443',
+                  '-o', 'StrictHostKeyChecking=no',
+                  '-o', 'UserKnownHostsFile=NUL',
+                  '-o', 'BatchMode=yes',
+                  '-o', 'ServerAliveInterval=30',
+                  '-o', 'ExitOnForwardFailure=yes',
+                  '-R0:127.0.0.1:3389',
+                  'tcp@free.pinggy.io'
+              )
+              $proc = Start-Process -FilePath $ssh -ArgumentList $sshArgs -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru
+
+              $addr = $null
+              for ($i = 0; $i -lt 30 -and -not $addr; $i++) {
+                  Start-Sleep -Seconds 2
+                  $out = ((Get-Content $log -ErrorAction SilentlyContinue) + (Get-Content $err -ErrorAction SilentlyContinue)) -join "`n"
+                  if ($out -match 'tcp://([^\s]+)') { $addr = $Matches[1] }
               }
-              Write-Host "[$(Get-Date)] RDP Active - tunnel $addr"
-              Start-Sleep -Seconds 300
+
+              if ($addr) {
+                  Write-Host "`n=== RDP ACCESS ($(Get-Date)) ==="
+                  Write-Host "Address: $addr"
+                  Write-Host "Username: TOOLBOXLAP"
+                  Write-Host "Password: admin@123"
+                  Write-Host "==================`n"
+              } else {
+                  Write-Host "No address yet. Output:"
+                  Get-Content $log, $err -ErrorAction SilentlyContinue
+              }
+
+              while (-not $proc.HasExited) { Start-Sleep -Seconds 20 }
+              Write-Host "[$(Get-Date)] Tunnel closed, reconnecting..."
+              Start-Sleep -Seconds 5
           }
