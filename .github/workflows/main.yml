@@ -48,6 +48,8 @@ jobs:
                   '-o', 'StrictHostKeyChecking=no',
                   '-o', 'UserKnownHostsFile=NUL',
                   '-o', 'BatchMode=yes',
+                  '-o', 'PubkeyAuthentication=no',
+                  '-o', 'PreferredAuthentications=none',
                   '-o', 'ServerAliveInterval=30',
                   '-o', 'ExitOnForwardFailure=yes',
                   '-R0:127.0.0.1:3389',
