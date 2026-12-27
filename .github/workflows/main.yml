@@ -36,39 +36,23 @@ jobs:
 
       - name: Start Pinggy Tunnel and Maintain Connection
         run: |
-          $ssh = "$env:SystemRoot\System32\OpenSSH\ssh.exe"
-          if (-not (Test-Path $ssh)) { $ssh = "ssh" }
-          $keygen = "$env:SystemRoot\System32\OpenSSH\ssh-keygen.exe"
-          if (-not (Test-Path $keygen)) { $keygen = "ssh-keygen" }
-          $key = "$env:TEMP\pinggy_key"
-          if (-not (Test-Path $key)) {
-              Remove-Item "$key.pub" -ErrorAction SilentlyContinue
-              & $keygen -t ed25519 -N '""' -f $key -q
-          }
           $log = "$env:TEMP\pinggy.out"
-          $err = "$env:TEMP\pinggy.err"
+          $startedAt = Get-Date
 
           while ($true) {
-              Remove-Item $log, $err -ErrorAction SilentlyContinue
-              $sshArgs = @(
-                  '-p', '443',
-                  '-i', $key,
-                  '-o', 'IdentitiesOnly=yes',
-                  '-o', 'StrictHostKeyChecking=no',
-                  '-o', 'UserKnownHostsFile=NUL',
-                  '-o', 'BatchMode=yes',
-                  '-o', 'ServerAliveInterval=30',
-                  '-o', 'ExitOnForwardFailure=yes',
-                  '-R0:127.0.0.1:3389',
-                  'tcp@free.pinggy.io'
-              )
-              $proc = Start-Process -FilePath $ssh -ArgumentList $sshArgs -RedirectStandardOutput $log -RedirectStandardError $err -WindowStyle Hidden -PassThru
+              Remove-Item $log -ErrorAction SilentlyContinue
+              $cmd = "npx -y pinggy -p 443 -R0:127.0.0.1:3389 tcp@free.pinggy.io --loglevel INFO > `"$log`" 2>&1"
+              $proc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", $cmd -WindowStyle Hidden -PassThru
+              $startedAt = Get-Date
 
               $addr = $null
-              for ($i = 0; $i -lt 30 -and -not $addr; $i++) {
+              for ($i = 0; $i -lt 45 -and -not $addr; $i++) {
                   Start-Sleep -Seconds 2
-                  $out = ((Get-Content $log -ErrorAction SilentlyContinue) + (Get-Content $err -ErrorAction SilentlyContinue)) -join "`n"
-                  if ($out -match 'tcp://([^\s]+)') { $addr = $Matches[1] }
+                  $out = (Get-Content $log -Raw -ErrorAction SilentlyContinue)
+                  if ($out) {
+                      $clean = $out -replace "`e\[[0-9;]*m", ""
+                      if ($clean -match 'tcp://([^\s]+)') { $addr = $Matches[1] }
+                  }
               }
 
               if ($addr) {
@@ -79,10 +63,18 @@ jobs:
                   Write-Host "==================`n"
               } else {
                   Write-Host "No address yet. Output:"
-                  Get-Content $log, $err -ErrorAction SilentlyContinue
+                  Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 15
               }
 
-              while (-not $proc.HasExited) { Start-Sleep -Seconds 20 }
-              Write-Host "[$(Get-Date)] Tunnel closed, reconnecting..."
+              # Pinggy free tunnels expire after 60 minutes; restart before that.
+              while (-not $proc.HasExited -and ((Get-Date) - $startedAt).TotalMinutes -lt 55) {
+                  Start-Sleep -Seconds 20
+              }
+              if (-not $proc.HasExited) {
+                  Write-Host "[$(Get-Date)] Restarting tunnel before the 60-minute limit..."
+                  & taskkill /PID $proc.Id /T /F | Out-Null
+              } else {
+                  Write-Host "[$(Get-Date)] Tunnel closed, reconnecting..."
+              }
               Start-Sleep -Seconds 5
           }
