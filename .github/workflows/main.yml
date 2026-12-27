@@ -41,9 +41,22 @@ jobs:
           }
 
       - name: Start Pinggy Tunnel and Maintain Connection
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
         run: |
           $log = "$env:TEMP\pinggy.out"
           $startedAt = Get-Date
+
+          function Send-Telegram([string]$text) {
+              if (-not $env:TG_TOKEN -or -not $env:TG_CHAT) { return }
+              try {
+                  $body = @{ chat_id = $env:TG_CHAT; text = $text; disable_web_page_preview = $true }
+                  Invoke-RestMethod -Uri "https://api.telegram.org/bot$($env:TG_TOKEN)/sendMessage" -Method Post -Body $body -TimeoutSec 20 | Out-Null
+              } catch {
+                  Write-Host "Telegram send failed: $($_.Exception.Message)"
+              }
+          }
 
           while ($true) {
               Remove-Item $log -ErrorAction SilentlyContinue
@@ -67,9 +80,12 @@ jobs:
                   Write-Host "Username: TOOLBOXLAP"
                   Write-Host "Password: admin@123"
                   Write-Host "==================`n"
+                  $msg = "RDP جاهز`nAddress: $addr`nUser: TOOLBOXLAP`nPass: admin@123`n`nالعنوان ده صالح لحد 55 دقيقة، وبعدها هيوصلك عنوان جديد."
+                  Send-Telegram $msg
               } else {
                   Write-Host "No address yet. Output:"
                   Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 15
+                  Send-Telegram "RDP: النفق مطلعش عنوان في المحاولة دي، السكربت هيعيد المحاولة لوحده."
               }
 
               # Pinggy free tunnels expire after 60 minutes; restart before that.
