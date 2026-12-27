@@ -47,6 +47,7 @@ jobs:
         run: |
           $log = "$env:TEMP\pinggy.out"
           $startedAt = Get-Date
+          $failCount = 0
 
           function Send-Telegram([string]$text) {
               if (-not $env:TG_TOKEN -or -not $env:TG_CHAT) { return }
@@ -58,8 +59,21 @@ jobs:
               }
           }
 
+          function Stop-Pinggy {
+              Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue |
+                  Where-Object { $_.CommandLine -like '*pinggy*' } |
+                  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+              Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue |
+                  Where-Object { $_.CommandLine -like '*pinggy*' } |
+                  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          }
+
           while ($true) {
+              # Remove any leftover pinggy process before opening a new tunnel
+              Stop-Pinggy
+              Start-Sleep -Seconds 3
               Remove-Item $log -ErrorAction SilentlyContinue
+
               $cmd = "npx -y pinggy -p 443 -R0:127.0.0.1:3389 tcp@free.pinggy.io --loglevel INFO > `"$log`" 2>&1"
               $proc = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", $cmd -WindowStyle Hidden -PassThru
               $startedAt = Get-Date
@@ -74,7 +88,21 @@ jobs:
                   }
               }
 
+              # Make sure the new address actually exists in DNS before telling the user
+              $ok = $false
               if ($addr) {
+                  $hostName = ($addr -split ':')[0]
+                  for ($j = 0; $j -lt 15 -and -not $ok; $j++) {
+                      try {
+                          $ips = [System.Net.Dns]::GetHostAddresses($hostName)
+                          if ($ips.Count -gt 0) { $ok = $true }
+                      } catch { }
+                      if (-not $ok) { Start-Sleep -Seconds 2 }
+                  }
+              }
+
+              if ($ok) {
+                  $failCount = 0
                   Write-Host "`n=== RDP ACCESS ($(Get-Date)) ==="
                   Write-Host "Address: $addr"
                   Write-Host "Username: TOOLBOXLAP"
@@ -83,9 +111,15 @@ jobs:
                   $msg = "RDP جاهز`nAddress: $addr`nUser: TOOLBOXLAP`nPass: admin@123`n`nالعنوان ده صالح لحد 55 دقيقة، وبعدها هيوصلك عنوان جديد."
                   Send-Telegram $msg
               } else {
-                  Write-Host "No address yet. Output:"
-                  Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 15
-                  Send-Telegram "RDP: النفق مطلعش عنوان في المحاولة دي، السكربت هيعيد المحاولة لوحده."
+                  $failCount++
+                  Write-Host "[$(Get-Date)] Address not valid yet: '$addr' - restarting tunnel (attempt $failCount)"
+                  Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 10
+                  if ($failCount -ge 2) {
+                      Send-Telegram "RDP: النفق مطلعش عنوان شغال في المحاولة دي، السكربت هيعيد المحاولة لوحده."
+                  }
+                  Stop-Pinggy
+                  Start-Sleep -Seconds 5
+                  continue
               }
 
               # Pinggy free tunnels expire after 60 minutes; restart before that.
@@ -94,9 +128,9 @@ jobs:
               }
               if (-not $proc.HasExited) {
                   Write-Host "[$(Get-Date)] Restarting tunnel before the 60-minute limit..."
-                  & taskkill /PID $proc.Id /T /F | Out-Null
               } else {
                   Write-Host "[$(Get-Date)] Tunnel closed, reconnecting..."
               }
+              Stop-Pinggy
               Start-Sleep -Seconds 5
           }
