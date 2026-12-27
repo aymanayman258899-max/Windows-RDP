@@ -38,6 +38,13 @@ jobs:
         run: |
           $ssh = "$env:SystemRoot\System32\OpenSSH\ssh.exe"
           if (-not (Test-Path $ssh)) { $ssh = "ssh" }
+          $keygen = "$env:SystemRoot\System32\OpenSSH\ssh-keygen.exe"
+          if (-not (Test-Path $keygen)) { $keygen = "ssh-keygen" }
+          $key = "$env:TEMP\pinggy_key"
+          if (-not (Test-Path $key)) {
+              Remove-Item "$key.pub" -ErrorAction SilentlyContinue
+              & $keygen -t ed25519 -N '""' -f $key -q
+          }
           $log = "$env:TEMP\pinggy.out"
           $err = "$env:TEMP\pinggy.err"
 
@@ -45,11 +52,11 @@ jobs:
               Remove-Item $log, $err -ErrorAction SilentlyContinue
               $sshArgs = @(
                   '-p', '443',
+                  '-i', $key,
+                  '-o', 'IdentitiesOnly=yes',
                   '-o', 'StrictHostKeyChecking=no',
                   '-o', 'UserKnownHostsFile=NUL',
                   '-o', 'BatchMode=yes',
-                  '-o', 'PubkeyAuthentication=no',
-                  '-o', 'PreferredAuthentications=none',
                   '-o', 'ServerAliveInterval=30',
                   '-o', 'ExitOnForwardFailure=yes',
                   '-R0:127.0.0.1:3389',
